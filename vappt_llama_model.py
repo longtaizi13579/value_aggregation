@@ -925,11 +925,11 @@ class VaPPTLlamaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
     def _cat_learned_embedding_to_input(self, input_ids, attention_mask) -> torch.Tensor:
         inputs_embeds = self.model.embed_tokens(input_ids)
         # [batch_size, n_tokens, d_model]
-        learned_embeds = self.soft_prompt.weight.repeat(inputs_embeds.size(0), 1, 1)
+        learned_embeds = self.soft_prompt.weight.to(inputs_embeds).repeat(inputs_embeds.size(0), 1, 1)
 
         embeds = [torch.cat([
             inputs_embeds[idx : idx+1, :attention_mask[idx].sum(), :], 
-            learned_embeds[idx : idx+1].cuda(),
+            learned_embeds[idx : idx+1],
             inputs_embeds[idx : idx+1, attention_mask[idx].sum():, :]], dim=1)[:, :inputs_embeds.size(1) + self.prompt_len] \
                 for idx in range(attention_mask.size(0))]
         inputs_embeds = torch.cat(embeds, dim=0)
@@ -937,13 +937,13 @@ class VaPPTLlamaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
 
     def _extend_attention_mask(self, attention_mask):
         return torch.cat(
-            [torch.full((attention_mask.size(0), self.prompt_len), 1).cuda(), attention_mask], dim=1
+            [attention_mask.new_ones((attention_mask.size(0), self.prompt_len)), attention_mask], dim=1
         )[:, :attention_mask.size(1) + self.prompt_len]
 
     def _extend_labels(self, labels):
         if labels is not None:
             return torch.cat(
-                [torch.full((labels.size(0), self.prompt_len), -100).cuda(), labels], dim=1
+                [labels.new_full((labels.size(0), self.prompt_len), -100), labels], dim=1
             )[:, :labels.size(1) + self.prompt_len]
         else:
             return None

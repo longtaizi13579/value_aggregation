@@ -1,0 +1,100 @@
+{
+  "BiorxivClusteringS2S": {
+    "path": "mteb/biorxiv-clustering-s2s",
+    "revision": "258694dd0231531bc1fd9de6ceb52a0853c6d908",
+    "subset": "default",
+    "type": "Clustering",
+    "seed": 42
+  },
+  "MedrxivClusteringS2S": {
+    "path": "mteb/medrxiv-clustering-s2s",
+    "revision": "35191c8c0dca72d8ff3efcd72aa802307d469663",
+    "subset": "default",
+    "type": "Clustering",
+    "seed": 42
+  },
+  "TwentyNewsgroupsClustering": {
+    "path": "mteb/twentynewsgroups-clustering",
+    "revision": "6125ec4e24fa026cec8a478383ee943acfbd5449",
+    "subset": "default",
+    "type": "Clustering",
+    "seed": 42
+  },
+  "SciFact": {
+    "path": "mteb/scifact",
+    "revision": "d56462d0e63a25450459c4f213e49ffdb866f7f9",
+    "subset": "default",
+    "type": "Retrieval",
+    "seed": 42
+  },
+  "NFCorpus": {
+    "path": "mteb/nfcorpus",
+    "revision": "ec0fa4fe99da2ff19ca1214b7966684033a58814",
+    "subset": "default",
+    "type": "Retrieval",
+    "seed": 42
+  },
+  "ArguAna": {
+    "path": "mteb/arguana",
+    "revision": "c22ab2a51041ffd869aaddef7af8d8215647e41a",
+    "subset": "default",
+    "type": "Retrieval",
+    "seed": 42
+  },
+  "STS17": {
+    "path": "mteb/sts17-crosslingual-sts",
+    "revision": "faeb762787bd10488a50c8b5be4a3b82e411949c",
+    "subset": "en-en",
+    "type": "STS",
+    "seed": 42
+  },
+  "SICK-R": {
+    "path": "mteb/sickr-sts",
+    "revision": "20a6d6f312dd54037fe07a32d58e5e168867909d",
+    "subset": "default",
+    "type": "STS",
+    "seed": 42
+  },
+  "STSBenchmark": {
+    "path": "mteb/stsbenchmark-sts",
+    "revision": "b0fddb56ed78048fa8b90373c8a3cfc37b684831",
+    "subset": "default",
+    "type": "STS",
+    "seed": 42
+  },
+  "Banking77Classification": {
+    "path": "mteb/banking77",
+    "revision": "0fd18e25b25c072e09e0d92ab615fda904d66300",
+    "subset": "default",
+    "type": "Classification",
+    "seed": 42
+  },
+  "EmotionClassification": {
+    "path": "mteb/emotion",
+    "revision": "4f58c6b202a23cf9a4da393831edf4f9183cad37",
+    "subset": "default",
+    "type": "Classification",
+    "seed": 42
+  },
+  "SprintDuplicateQuestions": {
+    "path": "mteb/sprintduplicatequestions-pairclassification",
+    "revision": "d66bd1f72af766a5cc4b0ca5e00c162f89e8cc46",
+    "subset": "default",
+    "type": "PairClassification",
+    "seed": 42
+  },
+  "StackOverflowDupQuestions": {
+    "path": "mteb/StackOverflowDupQuestions",
+    "revision": "5debda000fe8e27ebb5c123d38081f92e1847a59",
+    "subset": "default",
+    "type": "Reranking",
+    "seed": 42
+  },
+  "SciDocsRR": {
+    "path": "mteb/SciDocsRR",
+    "revision": "39b8377811871075eed9de3b8a7e21aaa6acb3d8",
+    "subset": "default",
+    "type": "Reranking",
+    "seed": 42
+  }
+}

@@ -63,7 +63,7 @@ def mismatched_sizes_all_gather(
     world_size = torch.distributed.get_world_size()
     # let's get the sizes for everyone
     mismatched_sizes = torch.tensor(
-        [tensor.shape[mismatched_axis]], dtype=torch.int64, device="cuda"
+        [tensor.shape[mismatched_axis]], dtype=torch.int64, device=tensor.device
     )
     sizes = [torch.zeros_like(mismatched_sizes) for _ in range(world_size)]
     torch.distributed.all_gather(

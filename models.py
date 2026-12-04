@@ -2,13 +2,11 @@ from llama_model import VaLlamaForCausalLM
 from vappt_llama_model import VaPPTLlamaForCausalLM
 from torch import nn
 import torch
-from transformers import LlamaTokenizer, AutoTokenizer
+from transformers import AutoConfig, AutoTokenizer
 from torch.nn import functional as F
 from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.checkpoint import checkpoint
 from qwen_model import VaQwen3ForCausalLM
-import os
-use_auth_token = os.getenv("HUGGING_FACE_TOKEN")
 class EncoderWrapperSupervised(torch.nn.Module):
     def __init__(self, encoder):
         super().__init__()
@@ -157,28 +155,14 @@ class EncoderWrapperVAPPT(torch.nn.Module):
 
 
 class Value_Aggregation_Gather(nn.Module):
-    def __init__(self, local_rank=0) -> None:
+    def __init__(self, model_name="Qwen/Qwen3-8B") -> None:
         super().__init__()
-        model_name = "Qwen/Qwen3-8B"
-        if "llama" in model_name:
-            self.model = VaLlamaForCausalLM.from_pretrained(
-                model_name,
-                use_auth_token=use_auth_token
-            )
-            self.tokenizer = LlamaTokenizer.from_pretrained(
-                model_name,
-                use_auth_token=use_auth_token
-            )
-        else:
-            self.model = VaQwen3ForCausalLM.from_pretrained(
-                model_name,
-                use_auth_token=use_auth_token
-            )
-            self.tokenizer = AutoTokenizer.from_pretrained(
-                model_name,
-                use_auth_token=use_auth_token
-            )
-        torch.cuda.set_device(local_rank)
+        cfg = AutoConfig.from_pretrained(model_name)
+        model_class = {"llama": VaLlamaForCausalLM, "qwen3": VaQwen3ForCausalLM}.get(cfg.model_type)
+        if model_class is None:
+            raise ValueError(f"Unsupported backbone: {cfg.model_type}")
+        self.model = model_class.from_pretrained(model_name, config=cfg)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.dim = self.model.config.hidden_size
         self.global_step = 0
 
@@ -255,19 +239,10 @@ class Value_Aggregation_Gather(nn.Module):
 
 
 class VAPPT_Gather(nn.Module):
-    def __init__(self, local_rank=0, o_layer=False) -> None:
+    def __init__(self, model_name="meta-llama/Llama-2-7b-chat-hf", o_layer=False) -> None:
         super().__init__()
-        model_name = "meta-llama/Llama-2-7b-chat-hf"
-        self.model = VaPPTLlamaForCausalLM.from_pretrained(
-            model_name,
-            o_layer=o_layer,
-            use_auth_token=use_auth_token
-        )
-        self.tokenizer = LlamaTokenizer.from_pretrained(
-            model_name,
-            use_auth_token=use_auth_token
-        )
-        torch.cuda.set_device(local_rank)
+        self.model = VaPPTLlamaForCausalLM.from_pretrained(model_name, o_layer=o_layer)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.dim = self.model.config.hidden_size
         self.global_step = 0
         self.model.initialize_prompt(64)
@@ -343,18 +318,10 @@ class VAPPT_Gather(nn.Module):
         )
 
 class Value_Aggregation_Eval(nn.Module):
-    def __init__(self, local_rank=0) -> None:
+    def __init__(self, model_name="meta-llama/Llama-2-7b-chat-hf") -> None:
         super().__init__()
-        model_name = "meta-llama/Llama-2-7b-chat-hf"
-        self.model = VaLlamaForCausalLM.from_pretrained(
-            model_name,
-            use_auth_token=use_auth_token
-        )
-        self.tokenizer = LlamaTokenizer.from_pretrained(
-            model_name,
-            use_auth_token=use_auth_token
-        )
-        torch.cuda.set_device(local_rank)
+        self.model = VaLlamaForCausalLM.from_pretrained(model_name)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.dim = self.model.config.hidden_size
         self.global_step = 0
         lora_config = LoraConfig(
