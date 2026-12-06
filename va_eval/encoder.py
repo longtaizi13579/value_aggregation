@@ -7,7 +7,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from transformers import AutoModel, AutoTokenizer
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from .runtime import resolve_runtime
 
@@ -22,7 +21,7 @@ MODEL_LAYERS = {
     ("qwen3", 36): (26, 27, 29, 30, 31),
 }
 METHODS = ("va", "wva", "alignedwva", "pre-wo", "last-hidden")
-_SDPA_LOCK = RLock()
+_READOUT_LOCK = RLock()
 
 
 def tokenize(tokenizer, texts, prompt, max_length):
@@ -55,16 +54,6 @@ def tokenize(tokenizer, texts, prompt, max_length):
     return rows, truncated
 
 
-def gqa_wva(q, k, v, keep, scale):
-    """Mean of last-query attention weights over all query heads, then apply to each KV head."""
-    b, n_q, _, d = q.shape
-    n_kv = k.shape[1]
-    q_last = q[:, :, -1].float().reshape(b, n_kv, n_q // n_kv, d)
-    logits = (q_last @ k.float().transpose(-1, -2)) * scale
-    p = logits.masked_fill(~keep[:, None, None, :], -torch.inf).softmax(-1).mean((1, 2))
-    return torch.einsum("bt,bhtd->bhd", p, v.float()).flatten(1)
-
-
 class ValueEncoder:
     def __init__(self, model, tokenizer, layers=None, *, batch_size=64, token_budget=8192,
                  max_length=2048, normalize=True):
@@ -89,9 +78,8 @@ class ValueEncoder:
         if self.pad_id is None:
             raise ValueError("Tokenizer must provide a pad or EOS token")
         sample = model.layers[0].self_attn
-        self.gqa = cfg.num_attention_heads != cfg.num_key_value_heads
         self.widths = {
-            "va": sample.v_proj.out_features, "wva": sample.v_proj.out_features,
+            "va": sample.v_proj.out_features, "wva": sample.o_proj.in_features,
             "alignedwva": sample.o_proj.out_features, "pre-wo": sample.o_proj.in_features,
             "last-hidden": cfg.hidden_size,
         }
@@ -109,6 +97,8 @@ class ValueEncoder:
 
     @torch.inference_mode()
     def forward(self, rows, methods):
+        readouts = {method: "wva" if method == "pre-wo" else method for method in methods}
+        requested = set(readouts.values())
         width = max(map(len, rows))
         device = self.model.device
         ids = torch.tensor([[self.pad_id] * (width - len(x)) + x for x in rows], device=device)
@@ -116,51 +106,35 @@ class ValueEncoder:
         position = (keep.long().cumsum(-1) - 1).clamp_min_(0)
         features = {}
         handles = []
-        attention_layers = {id(self.model.layers[i].self_attn): i for i in self.layers}
-        need_gqa = self.gqa and "wva" in methods
-        want_pre = "pre-wo" in methods or ("wva" in methods and not self.gqa)
 
         def values(i, _module, _inputs, z):
             features["va", i] = z.float().masked_fill(~keep[..., None], 0).sum(1) / keep.sum(1, keepdim=True)
 
         def projection(i, _module, inputs, output):
-            if want_pre:
-                features["pre-wo", i] = inputs[0][:, -1].float()
-            if "alignedwva" in methods:
+            if "wva" in requested:
+                features["wva", i] = inputs[0][:, -1].float()
+            if "alignedwva" in requested:
                 features["alignedwva", i] = output[:, -1].float()
 
-        # The registry is global. Restore its original entry even if the model raises.
-        with _SDPA_LOCK:
-            original = ALL_ATTENTION_FUNCTIONS["sdpa"]
-
-            def observe(module, q, k, v, mask, *args, **kwargs):
-                i = attention_layers.get(id(module))
-                if i is not None:
-                    features["wva", i] = gqa_wva(q, k, v, keep, kwargs["scaling"])
-                return original(module, q, k, v, mask, *args, **kwargs)
-
+        # Keep the temporary hooks scoped to this forward pass.
+        with _READOUT_LOCK:
             try:
                 for i in self.layers:
                     attn = self.model.layers[i].self_attn
-                    if "va" in methods:
+                    if "va" in requested:
                         handles.append(attn.v_proj.register_forward_hook(partial(values, i)))
-                    if want_pre or "alignedwva" in methods:
+                    if "wva" in requested or "alignedwva" in requested:
                         handles.append(attn.o_proj.register_forward_hook(partial(projection, i)))
-                if need_gqa:
-                    ALL_ATTENTION_FUNCTIONS["sdpa"] = observe
                 h = self.model(input_ids=ids, attention_mask=keep.long(), position_ids=position,
                                use_cache=False, return_dict=True).last_hidden_state
             finally:
-                if need_gqa:
-                    ALL_ATTENTION_FUNCTIONS["sdpa"] = original
                 for handle in handles:
                     handle.remove()
-        result = {}
-        for method in methods:
-            key = "pre-wo" if method == "wva" and not self.gqa else method
-            result[method] = (h[:, -1].float() if key == "last-hidden"
-                              else torch.stack([features[key, i] for i in self.layers]).mean(0))
-        return result
+        pooled = {}
+        for readout in requested:
+            pooled[readout] = (h[:, -1].float() if readout == "last-hidden"
+                               else torch.stack([features[readout, i] for i in self.layers]).mean(0))
+        return {method: pooled[readout] for method, readout in readouts.items()}
 
     def encode(self, texts, *, methods=("va",), prompt="plain", label="texts"):
         methods = tuple(methods)

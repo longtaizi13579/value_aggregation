@@ -1,99 +1,214 @@
 # Value Aggregation
 
-This repository contains the training code for
-[*LLM-based Embeddings: Attention Values Encode Sentence Semantics Better Than Hidden States*](https://arxiv.org/abs/2602.01572),
-and a standalone evaluation of VA, WVA, and AlignedWVA on the paper's 14-task
-MTEB subset. The standalone evaluator runs directly on base LLaMA and Qwen3
-checkpoints; it does not need a LoRA or DeepSpeed checkpoint.
+This repository contains the training code and a standalone evaluation of VA,
+WVA, and AlignedWVA on the 14-task MTEB subset from
+[*LLM-based Embeddings: Attention Values Encode Sentence Semantics Better Than Hidden States*](https://arxiv.org/abs/2602.01572).
+The standalone evaluator extracts embeddings from pretrained base models.
+
+## Evaluation setup
+
+Use Python 3.11 and run the commands from the repository root in Bash.
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-eval.txt
+python -m pip install -r requirements-eval.txt
 python -m va_eval.prepare --out assets/mteb14
 ```
 
-`va_eval/tasks.json` pins the public dataset revisions. STS17 uses the 250
-English–English pairs. The asset preparation step records classification
-trials, clustering groups, and the original reranking candidate pools.
-If those assets are already exported, pass their directory via `--assets`
-and skip preparation. `va_eval.prepare --offline` uses an existing Hugging Face cache.
+[`va_eval/tasks.json`](va_eval/tasks.json) pins the dataset revisions. STS17 uses
+250 English–English pairs. The exported assets include the classification
+trials, clustering groups, and reranking candidate pools. Pass an existing
+export directory via `--assets` to use those assets. To prepare offline with a
+populated Hugging Face dataset cache, run
+`python -m va_eval.prepare --offline --out assets/mteb14`.
+
+## Reproduce the revised WVA and AlignedWVA table
+
+The revised comparison uses the same prompts for both backbones. Each backbone
+has one plain-input run for WVA (LT), one PromptEOL run, and one FutureEOL run. The
+prompted runs extract WVA and AlignedWVA from the same forward pass. Each run
+covers all 14 tasks with task instructions disabled by default.
+
+For the Hub commands, request access to the gated LLaMA-2 checkpoint and sign
+in with the approved Hugging Face account using `hf auth login`.
 
 ```bash
-# Plain VA; use --task-instructions for the instruction-augmented VA setting.
-python -m va_eval.evaluate --model Qwen/Qwen3-8B \
-  --revision b968826d9c46dd6066d109eabc6255188de91218 \
-  --methods va --task-instructions --assets assets/mteb14 --out results/qwen3-va.json
+run_mteb14() {
+  local name="$1"
+  shift
 
-# LLaMA-2 FutureEOL, with the exact prompt used in the updated full evaluation.
-python -m va_eval.evaluate --model meta-llama/Llama-2-7b-hf \
-  --revision 01c7f73d771dfac7d292323805ebc428287df4f9 \
-  --prompt futureeol-means --methods wva alignedwva \
-  --assets assets/mteb14 --out results/llama2-future.json
+  python -m va_eval.evaluate "$@" --assets assets/mteb14 \
+    --prompt plain --methods wva --out "results/${name}-plain.json" &&
+  python -m va_eval.evaluate "$@" --assets assets/mteb14 \
+    --prompt prompteol --methods wva alignedwva --out "results/${name}-prompteol.json" &&
+  python -m va_eval.evaluate "$@" --assets assets/mteb14 \
+    --prompt futureeol-means --methods wva alignedwva --out "results/${name}-futureeol-means.json"
+}
 
-# Qwen3 PromptEOL: the last hidden state, WVA, and AlignedWVA in one pass.
-python -m va_eval.evaluate --model Qwen/Qwen3-8B \
-  --revision b968826d9c46dd6066d109eabc6255188de91218 \
-  --prompt prompteol --methods last-hidden wva alignedwva \
-  --assets assets/mteb14 --out results/qwen3-prompt.json
+run_mteb14 llama2 --model meta-llama/Llama-2-7b-hf \
+  --revision 01c7f73d771dfac7d292323805ebc428287df4f9
+run_mteb14 qwen3 --model Qwen/Qwen3-8B \
+  --revision b968826d9c46dd6066d109eabc6255188de91218
 ```
 
-You can pass a local model directory instead of a Hub ID; omit `--revision`
-and add `--local-files-only`. The official LLaMA-2 checkpoint is gated on the
-Hub. Add `--tasks STS17 SciFact` to run a smaller check, or run different task
-lists on separate GPUs with separate output paths. With no `--tasks`, all 14
-are evaluated. Results are written to JSON after each task. By default the
-evaluator uses the available CUDA device or falls back to CPU. It uses BF16
-on supported CUDA devices and FP32 otherwise. Override these choices with
-`--device` and `--dtype`, for example `--device cpu --dtype float32`.
-The evaluator reports native metric values plus a macro average multiplied by 100.
+For a local checkpoint, pass its directory as `--model`, use
+`--local-files-only`, and omit `--revision`. For example, after defining the
+function above, run
+`run_mteb14 llama2 --model models/Llama-2-7b-hf --local-files-only` with the
+matching checkpoint in that directory. A cached Hub snapshot can also be
+loaded with the Hub ID, its pinned revision, and `--local-files-only`.
 
-| Method | Readout |
-| --- | --- |
-| VA | Mean of non-padding token value projections (`v_proj`), then mean across selected layers. |
-| WVA | On LLaMA-2, native last-token attention just before `o_proj`; on Qwen3, average the last query's attention probabilities across query heads, then apply those weights to each KV head (1024 dimensions for Qwen3-8B). |
-| AlignedWVA | Native last-token output of `o_proj`, before residual addition. The projection uses the native query-head outputs, not the reduced Qwen3 WVA vector. |
-| `pre-wo` | Native `o_proj` input without reducing query heads (4096 dimensions for Qwen3-8B). |
+The table gives reference macro scores from the revised equal-width experiment,
+rounded to two decimal places. FutureEOL uses the shared `futureeol-means`
+template.
 
-The default decoder layers are `[20,21,22,23,24,25,26,27]` for LLaMA-2-7B
-and `[26,27,29,30,31]` for Qwen3-8B, counted from zero. Override them with
-`--layers`. The EOL inputs are tokenized as whole strings; the 2048-token
-default cap preserves the suffix. The last token contains the last ASCII
-double quote, with no EOS appended. The preset strings are:
+| Backbone | WVA (LT) | WVA (PromptEOL) | AlignedWVA (PromptEOL) | WVA (FutureEOL) | AlignedWVA (FutureEOL) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LLaMA-2-7B | 31.91 | 55.96 | 56.17 | 54.02 | 54.55 |
+| Qwen3-8B | 35.64 | 52.25 | 54.76 | 55.95 | 58.21 |
+
+- Both EOL prompts improve WVA over the plain-input WVA (LT) on all 14 tasks
+  for each backbone. PromptEOL gives the higher WVA average on LLaMA-2, and
+  FutureEOL gives the higher WVA average on Qwen3.
+- The post-projection readout raises the macro average in all four matched
+  backbone–prompt comparisons. The gains are 0.22–0.53 points on LLaMA-2 and
+  2.27–2.50 points on Qwen3. On Qwen3, 13 of 14 task scores improve with each
+  prompt, including all retrieval and STS tasks.
+- Qwen3 AlignedWVA with FutureEOL scores 58.21, 5.49 points above the
+  same-backbone MetaEOL baseline reported in the revised manuscript table.
+  AlignedWVA uses one prompted forward pass per input.
+
+## Readouts and prompts
+
+| `--methods` value | Readout | LLaMA-2-7B dimensions | Qwen3-8B dimensions |
+| --- | --- | ---: | ---: |
+| `va` | Mean of non-padding token value projections (`v_proj`), then mean across selected layers | 4096 | 1024 |
+| `wva` | Native last-token attention vector immediately before `o_proj`, averaged across selected layers | 4096 | 4096 |
+| `alignedwva` | Native last-token output of `o_proj` before residual addition, averaged across selected layers | 4096 | 4096 |
+| `pre-wo` | Alias for `wva` | 4096 | 4096 |
+| `last-hidden` | Last token of the final hidden state | 4096 | 4096 |
+
+At readout position $n$ in layer $l$, WVA takes $z_n^l$, the concatenated
+query-head outputs that enter `o_proj`. Each query head applies its own
+attention weights to its value vectors. AlignedWVA takes $z_n^l W_O^l$, the
+output of the same layer's native projection into residual-stream coordinates.
+The paired readouts share the input, token, layers, and 4096-dimensional width.
+Both average their layer vectors in FP32 and L2-normalize the result.
+
+Qwen3-8B's 32 query heads share eight key/value heads. With a head dimension
+of 128, its raw VA readout has $8 \times 128 = 1024$ dimensions, and its
+native WVA concatenation has $32 \times 128 = 4096$. Older Qwen3 results
+labeled `wva` used a 1024-dimensional readout based on attention weights
+averaged across query heads. Older results labeled `pre-wo` use the current WVA
+readout.
+
+The revised comparison uses `plain` for LT, `prompteol` for PromptEOL, and
+`futureeol-means` for FutureEOL. The `futureeol` preset is available for the
+ablation that omits `means`.
 
 ```text
-prompteol:        This sentence: "{text}" means in one word:"
-futureeol:        Forecasting the subsequent tokens: "{text}" in one word: "
-futureeol-means:  Forecasting the subsequent tokens: "{text}" means in one word: "
+plain:           {text}
+prompteol:       This sentence: "{text}" means in one word:"
+futureeol-means: Forecasting the subsequent tokens: "{text}" means in one word: "
+futureeol:       Forecasting the subsequent tokens: "{text}" in one word: "
 ```
 
-Compute readout means in FP32, then apply L2 normalization once. The
-`--no-normalize` switch keeps vector lengths and uses raw dot products for
-similarity tasks. Clustering and classification instead consume the vectors
-directly. The scorer uses NDCG@10 for retrieval, MAP@1000 on the frozen
-reranking pools, Spearman correlations for STS, pair AP for Sprint, V-measure
-for clustering, and accuracy for the fixed classification trials. Sprint uses
-cosine AP by default, matching the recent reevaluations, rather than MTEB's
-maximum over similarity metrics.
+The evaluator tokenizes each complete EOL input and keeps the suffix when
+truncating to `--max-length` (2048 by default). The input ends with the final
+ASCII quote, and both methods read the token containing that quote. For plain
+input, the readout uses the last token. The zero-based layer defaults are
+`[20,21,22,23,24,25,26,27]` for LLaMA-2-7B and `[26,27,29,30,31]` for Qwen3-8B.
+Override them with `--layers`.
 
-The updated Qwen3-8B FutureEOL AlignedWVA reevaluation covers six tasks. To
-run that subset, use `--prompt futureeol --methods alignedwva --tasks SciFact
-NFCorpus ArguAna STS17 SICK-R STSBenchmark`.
+## Scoring and verification
+
+Embeddings are L2-normalized by default. `--no-normalize` preserves vector
+lengths and switches similarity-based scoring to raw dot products. Clustering
+and classification consume the vectors directly. Metrics are NDCG@10 for
+retrieval, MAP@1000 on
+the recorded reranking pools, Spearman correlation for STS, cosine average
+precision for SprintDuplicateQuestions, V-measure for clustering, and accuracy
+for the fixed classification trials.
+
+The evaluator writes JSON after each task with scores on their native scales.
+Each result records the prompt, layers, dimensions, and per-task input counts.
+When all selected tasks finish, `macro_x100` gives the equally weighted task
+average multiplied by 100, and `macro_tasks` records the number of tasks in
+that average. A run with `--tasks` averages the selected subset. Use distinct
+`--out` paths for concurrent runs.
+
+The reference runs use BF16 on CUDA. The evaluator selects CUDA when available
+and CPU otherwise. It defaults to BF16 on supported CUDA devices and FP32
+elsewhere. Specify `--device` and `--dtype` to override runtime selection, for
+example `--device cpu --dtype float32`. Use `--batch-size` and `--token-budget`
+to control the forward-pass batch size. Increase `--reranking-shards` to
+reduce per-shard embedding memory on reranking tasks. Save the evaluation
+command, the Python and package versions, and the GPU model with each result.
+`python -m pip check` verifies the installed dependency constraints, and
+`python -m pip freeze` records the environment.
+
+After a full Qwen3 FutureEOL run, use the command below to check task coverage,
+prompt, and dimensions and recompute both macro scores from the per-task
+metrics.
+
+```bash
+python - results/qwen3-futureeol-means.json <<'PYCODE'
+import json
+import sys
+from math import isclose
+from pathlib import Path
+from statistics import mean
+
+result = json.loads(Path(sys.argv[1]).read_text())
+expected_tasks = json.loads(Path("va_eval/tasks.json").read_text())
+tasks = result["tasks"]
+assert result["macro_tasks"] == len(tasks) == 14
+assert tasks.keys() == expected_tasks.keys()
+assert result["prompt"] == 'Forecasting the subsequent tokens: "{text}" means in one word: "'
+assert result["dimensions"] == {"wva": 4096, "alignedwva": 4096}
+assert result["normalized"] and result["task_instructions"] is False
+for method in result["dimensions"]:
+    score = 100 * mean(task["scores"][method][task["metric"]] for task in tasks.values())
+    assert isclose(score, result["macro_x100"][method], rel_tol=0, abs_tol=1e-9)
+    print(f"{method}: {score:.2f}")
+PYCODE
+```
+
+The unit tests use small initialized models and fixture data. For an end-to-end
+smoke test, run the evaluator on STS17 and SciFact after exporting the assets
+above.
 
 ```bash
 python -m unittest discover -s tests -v
+python -m va_eval.evaluate --model Qwen/Qwen3-8B \
+  --revision b968826d9c46dd6066d109eabc6255188de91218 \
+  --prompt futureeol-means --methods wva alignedwva --tasks STS17 SciFact \
+  --assets assets/mteb14 --out results/qwen3-smoke.json
 ```
 
-Use a separate environment for the legacy scripts: `requirements-train.txt`
-for training and `requirements.txt` for checkpoint evaluation without DeepSpeed.
-Training takes one JSONL file or a
-directory of JSONL files. Each row has `query`, `positive`, and `negative`
-text fields. The DeepSpeed launcher controls device placement and worker
-count; the training script derives the global batch size from the per-worker
-microbatch and the configuration's gradient accumulation steps. Supply
-`--deepspeed` to use a config appropriate for your accelerator and precision.
-To pass launcher options, call `deepspeed` directly with those options before
-`va_train.py`.
+For the separate instruction-augmented VA setting, use `--methods va` with
+`--task-instructions`.
+
+```bash
+python -m va_eval.evaluate --model Qwen/Qwen3-8B \
+  --revision b968826d9c46dd6066d109eabc6255188de91218 \
+  --methods va --task-instructions --assets assets/mteb14 --out results/qwen3-va.json
+```
+
+## Training and checkpoint evaluation
+
+Use a separate environment for the legacy scripts. Install
+`requirements-train.txt` for training and `requirements.txt` for checkpoint
+evaluation without DeepSpeed.
+
+Training accepts a JSONL file or a directory of JSONL files. Each row has
+`query`, `positive`, and `negative` text fields. The DeepSpeed launcher controls
+device placement and worker count. The training script derives the global
+batch size from the per-worker microbatch and the configuration's gradient
+accumulation steps. Supply `--deepspeed` to use a configuration appropriate for
+your accelerator and precision. To pass launcher options, call `deepspeed`
+with those options before `va_train.py`.
 
 ```bash
 sh run_va_gather.sh --path data/train.jsonl --save_dir checkpoints/va \

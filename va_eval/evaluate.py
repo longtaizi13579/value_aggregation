@@ -124,8 +124,11 @@ def main():
     p.add_argument("--revision", help="Optional Hugging Face commit or tag")
     p.add_argument("--assets", type=Path, required=True, help="Output from va_eval.prepare")
     p.add_argument("--out", type=Path, required=True, help="JSON destination")
-    p.add_argument("--methods", nargs="+", choices=METHODS, default=["va", "wva", "alignedwva"])
-    p.add_argument("--prompt", choices=PROMPTS, default="plain")
+    p.add_argument("--methods", nargs="+", choices=METHODS, default=["va", "wva", "alignedwva"],
+                   help="Readouts to score. wva (alias pre-wo) reads the input to o_proj. "
+                        "alignedwva reads its output")
+    p.add_argument("--prompt", choices=PROMPTS, default="plain",
+                   help="Input template. Use futureeol-means for the paper's shared FutureEOL setting")
     p.add_argument("--tasks", nargs="+", choices=tuple(TASKS), default=list(TASKS))
     p.add_argument("--layers", nargs="+", type=int, help="Zero-based decoder indices; see README for defaults")
     p.add_argument("--max-length", default=2048, type=int)

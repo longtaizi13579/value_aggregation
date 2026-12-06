@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from transformers import AutoModel, LlamaConfig, Qwen3Config
 
-from va_eval.encoder import ValueEncoder, gqa_wva, tokenize
+from va_eval.encoder import ValueEncoder, tokenize
 from va_eval.evaluate import score_task
 from va_eval.prepare import with_instruction
 
@@ -38,19 +38,7 @@ class ReadoutTest(unittest.TestCase):
         self.assertEqual(rows[1][0], 1)
         self.assertTrue(tok.decode(rows[1]).endswith('" means in one word: "'))
 
-    def test_gqa_weights_match_expanded_attention(self):
-        torch.manual_seed(41)
-        q = torch.randn(2, 4, 7, 8)
-        k, v = torch.randn(2, 2, 2, 7, 8)
-        keep = torch.tensor([[0, 0, 1, 1, 1, 1, 1], [1] * 7], dtype=torch.bool)
-        scale = 8 ** -.5
-        expanded = k.repeat_interleave(2, dim=1)
-        logits = torch.einsum("bhd,bhtd->bht", q[:, :, -1], expanded) * scale
-        weights = logits.masked_fill(~keep[:, None], -torch.inf).softmax(-1).mean(1)
-        expected = torch.einsum("bt,bhtd->bhd", weights, v).flatten(1)
-        torch.testing.assert_close(gqa_wva(q, k, v, keep, scale), expected)
-
-    def test_native_readouts_leave_hidden_state_unchanged(self):
+    def test_native_readouts_match_projection_and_preserve_hidden_state(self):
         for config, num_kv in ((LlamaConfig, 4), (Qwen3Config, 2)):
             with self.subTest(config=config.__name__):
                 torch.manual_seed(18)
@@ -60,19 +48,34 @@ class ReadoutTest(unittest.TestCase):
                 ), attn_implementation="sdpa").eval()
                 enc = ValueEncoder(model, AsciiTokenizer(), layers=(0, 1))
                 rows = [[1, 49, 50], [1, 51, 52, 53]]
-                with torch.inference_mode():
-                    expected = model(torch.tensor([rows[0]]), use_cache=False).last_hidden_state[:, -1]
+                before_projection, after_projection = [], []
+
+                def record_projection(_module, inputs, output):
+                    before_projection.append(inputs[0][:, -1])
+                    after_projection.append(output[:, -1])
+
+                handles = [layer.self_attn.o_proj.register_forward_hook(record_projection)
+                           for layer in model.layers]
+                try:
+                    with torch.inference_mode():
+                        expected = model(torch.tensor([rows[0]]), use_cache=False).last_hidden_state[:, -1]
+                finally:
+                    for handle in handles:
+                        handle.remove()
                 extraction = ("va", "wva", "alignedwva", "pre-wo", "last-hidden")
                 single, batched = enc.forward(rows[:1], extraction), enc.forward(rows, extraction)
                 torch.testing.assert_close(single["last-hidden"], expected)
+                torch.testing.assert_close(single["wva"], torch.stack(before_projection).mean(0), rtol=0, atol=0)
+                torch.testing.assert_close(single["alignedwva"], torch.stack(after_projection).mean(0), rtol=0, atol=0)
+                torch.testing.assert_close(batched["wva"], batched["pre-wo"], rtol=0, atol=0)
+                alias = enc.forward(rows[:1], ("pre-wo",))
+                torch.testing.assert_close(single["wva"], alias["pre-wo"], rtol=0, atol=0)
                 for key in extraction:
                     torch.testing.assert_close(batched[key][:1], single[key], atol=1e-6, rtol=1e-4)
                     self.assertEqual(tuple(batched[key].shape), (2, enc.widths[key]))
-                self.assertEqual(enc.widths["wva"], num_kv * 8)
-                if num_kv == 4:
-                    torch.testing.assert_close(single["wva"], single["pre-wo"], rtol=0, atol=0)
-                else:
-                    self.assertNotEqual(enc.widths["wva"], enc.widths["pre-wo"])
+                self.assertEqual(enc.widths["va"], num_kv * 8)
+                self.assertEqual(enc.widths["wva"], 32)
+                self.assertEqual(enc.widths["alignedwva"], 32)
                 result = enc.encode(["sample", "sample", "other"], methods=extraction)
                 for v in result.values():
                     np.testing.assert_allclose(np.linalg.norm(v, axis=-1), 1, atol=1e-6)
