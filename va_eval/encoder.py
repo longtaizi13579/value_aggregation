@@ -13,8 +13,7 @@ from .runtime import resolve_runtime
 PROMPTS = {
     "plain": ("", ""),
     "prompteol": ('This sentence: "', '" means in one word:"'),
-    "futureeol": ('Forecasting the subsequent tokens: "', '" in one word: "'),
-    "futureeol-means": ('Forecasting the subsequent tokens: "', '" means in one word: "'),
+    "futureeol": ('Forecasting the subsequent tokens: "', '" means in one word: "'),
 }
 MODEL_LAYERS = {
     ("llama", 32): tuple(range(20, 28)),

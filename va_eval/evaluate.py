@@ -128,7 +128,7 @@ def main():
                    help="Readouts to score. wva (alias pre-wo) reads the input to o_proj. "
                         "alignedwva reads its output")
     p.add_argument("--prompt", choices=PROMPTS, default="plain",
-                   help="Input template. Use futureeol-means for the paper's shared FutureEOL setting")
+                   help="Input template. futureeol uses the shared FutureEOL prompt for both backbones")
     p.add_argument("--tasks", nargs="+", choices=tuple(TASKS), default=list(TASKS))
     p.add_argument("--layers", nargs="+", type=int, help="Zero-based decoder indices; see README for defaults")
     p.add_argument("--max-length", default=2048, type=int)

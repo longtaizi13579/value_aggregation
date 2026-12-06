@@ -32,7 +32,8 @@ class ReadoutTest(unittest.TestCase):
 
     def test_truncation_preserves_final_quote(self):
         tok = AsciiTokenizer()
-        rows, trimmed = tokenize(tok, ["a", "long text " * 100], "futureeol-means", 100)
+        rows, trimmed = tokenize(tok, ["a", "long text " * 100], "futureeol", 100)
+        self.assertEqual(tok.decode(rows[0]), 'Forecasting the subsequent tokens: "a" means in one word: "')
         self.assertEqual(trimmed, 1)
         self.assertEqual(len(rows[1]), 100)
         self.assertEqual(rows[1][0], 1)
